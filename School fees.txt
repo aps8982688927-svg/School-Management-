@@ -1,0 +1,428 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create project files
+        run: |
+          cat > settings.gradle <<'END_OF_FILE'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "SchoolFee"
+          include ':app'
+          END_OF_FILE
+          cat > build.gradle <<'END_OF_FILE'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          END_OF_FILE
+          cat > gradle.properties <<'END_OF_FILE'
+          org.gradle.jvmargs=-Xmx2g
+          END_OF_FILE
+          mkdir -p app
+          cat > app/build.gradle <<'END_OF_FILE'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.ajay.schoolfee'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.ajay.schoolfee"
+                  minSdk 21
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+              compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+          }
+          END_OF_FILE
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'END_OF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.SEND_SMS" />
+              <uses-feature android:name="android.hardware.telephony" android:required="false" />
+              <application android:label="स्कूल फीस" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          END_OF_FILE
+          mkdir -p app/src/main/java/com/ajay/schoolfee
+          cat > app/src/main/java/com/ajay/schoolfee/MainActivity.java <<'END_OF_FILE'
+          package com.ajay.schoolfee;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.content.ContentValues;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.provider.MediaStore;
+          import android.util.Base64;
+          import java.io.OutputStream;
+          import android.telephony.SmsManager;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.widget.Toast;
+          import java.util.ArrayList;
+
+          public class MainActivity extends Activity {
+              private WebView wv;
+              private final ArrayList<String[]> queue = new ArrayList<>();
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  wv = new WebView(this);
+                  setContentView(wv);
+                  WebSettings s = wv.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  wv.setWebChromeClient(new WebChromeClient());
+                  wv.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView v, String url) {
+                          if (url.startsWith("file:")) return false;
+                          try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Exception e) { }
+                          return true;
+                      }
+                  });
+                  wv.addJavascriptInterface(new Bridge(), "Android");
+                  wv.loadUrl("file:///android_asset/index.html");
+              }
+
+              class Bridge {
+                  @JavascriptInterface
+                  public void sendSms(final String phone, final String text) {
+                      runOnUiThread(new Runnable() { public void run() { doSend(phone, text); } });
+                  }
+                  @JavascriptInterface
+                  public void shareImage(final String b64, final String text) {
+                      runOnUiThread(new Runnable() { public void run() {
+                          if (Build.VERSION.SDK_INT < 29) {
+                              Toast.makeText(MainActivity.this, "फोटो शेयर के लिए Android 10 या नया चाहिए", Toast.LENGTH_LONG).show();
+                              return;
+                          }
+                          try {
+                              byte[] data = Base64.decode(b64, Base64.DEFAULT);
+                              ContentValues v = new ContentValues();
+                              v.put(MediaStore.Images.Media.DISPLAY_NAME, "receipt_" + System.currentTimeMillis() + ".png");
+                              v.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+                              v.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/SchoolFee");
+                              Uri u = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+                              OutputStream os = getContentResolver().openOutputStream(u);
+                              os.write(data);
+                              os.close();
+                              Intent i = new Intent(Intent.ACTION_SEND);
+                              i.setType("image/png");
+                              i.putExtra(Intent.EXTRA_STREAM, u);
+                              i.putExtra(Intent.EXTRA_TEXT, text);
+                              i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                              startActivity(Intent.createChooser(i, "रसीद भेजें"));
+                          } catch (Exception e) {
+                              Toast.makeText(MainActivity.this, "फोटो शेयर नहीं हो पाई", Toast.LENGTH_LONG).show();
+                          }
+                      } });
+                  }
+                  @JavascriptInterface
+                  public void share(final String text) {
+                      runOnUiThread(new Runnable() { public void run() {
+                          Intent i = new Intent(Intent.ACTION_SEND);
+                          i.setType("text/plain");
+                          i.putExtra(Intent.EXTRA_TEXT, text);
+                          startActivity(Intent.createChooser(i, "संदेश भेजें"));
+                      } });
+                  }
+              }
+
+              private void doSend(String phone, String text) {
+                  if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
+                      queue.add(new String[]{phone, text});
+                      requestPermissions(new String[]{Manifest.permission.SEND_SMS}, 1);
+                      return;
+                  }
+                  try {
+                      SmsManager sm = Build.VERSION.SDK_INT >= 31 ? getSystemService(SmsManager.class) : SmsManager.getDefault();
+                      sm.sendMultipartTextMessage(phone, null, sm.divideMessage(text), null, null);
+                      Toast.makeText(this, "SMS भेज दिया: " + phone, Toast.LENGTH_SHORT).show();
+                  } catch (Exception e) {
+                      Toast.makeText(this, "SMS नहीं गया: " + phone, Toast.LENGTH_LONG).show();
+                  }
+              }
+
+              @Override
+              public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
+                  super.onRequestPermissionsResult(code, perms, res);
+                  boolean ok = res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED;
+                  ArrayList<String[]> q = new ArrayList<>(queue);
+                  queue.clear();
+                  if (!ok) { Toast.makeText(this, "SMS की अनुमति नहीं मिली", Toast.LENGTH_LONG).show(); return; }
+                  for (String[] m : q) doSend(m[0], m[1]);
+              }
+          }
+          END_OF_FILE
+          mkdir -p app/src/main/assets
+          cat > app/src/main/assets/index.html <<'END_OF_FILE'
+          <!DOCTYPE html>
+          <html lang="hi">
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+          <meta name="theme-color" content="#1F4E78">
+          <title>स्कूल फीस</title>
+          <style>
+          :root{--bg:#f4f6f9;--card:#fff;--tx:#1b1f24;--mut:#667085;--pri:#1F4E78;--ok:#188038;--line:#dde3ea;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+          @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#12161b;--card:#1b2129;--tx:#e8ecf1;--mut:#9aa6b4;--pri:#5b9bd5;--line:#2c3540}}
+          :root[data-theme="dark"]{--bg:#12161b;--card:#1b2129;--tx:#e8ecf1;--mut:#9aa6b4;--pri:#5b9bd5;--line:#2c3540}
+          *{box-sizing:border-box}html,body{margin:0}
+          body{background:var(--bg);color:var(--tx);font:15px/1.45 Arial,"Noto Sans Devanagari",sans-serif;padding:12px 12px 90px}
+          h1{font-size:19px;margin:4px 0 10px}
+          h3{margin:4px 0 8px}
+          .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px}
+          .row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1 1 120px}
+          label{display:block;font-size:12px;color:var(--mut);margin:6px 0 2px}
+          input,select,textarea{width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--tx);font-size:15px;font-family:inherit}
+          button{border:0;border-radius:8px;padding:10px 12px;font-size:14px;font-weight:bold;background:var(--pri);color:#fff;cursor:pointer}
+          button.g{background:transparent;color:var(--pri);border:1px solid var(--pri)}
+          button.ok{background:var(--ok)}button.r{background:#c5221f}
+          .tot{font-size:20px;font-weight:bold;color:var(--pri)}
+          .mut{color:var(--mut);font-size:13px}
+          .btns{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.btns button{flex:1 1 auto}
+          .fab{position:fixed;right:14px;bottom:calc(14px + env(safe-area-inset-bottom,0px));box-shadow:0 2px 8px #0004;padding:14px 18px;border-radius:30px}
+          pre{white-space:pre-wrap;background:var(--bg);padding:10px;border-radius:8px;border:1px solid var(--line);font:14px/1.5 Arial,sans-serif}
+          table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:5px 4px;border-bottom:1px solid var(--line);text-align:left}
+          td.n,th.n{text-align:right}
+          #modal{position:fixed;inset:0;background:#0007;display:none;align-items:flex-end;z-index:9}
+          #modal .sheet{background:var(--card);width:100%;max-height:92%;overflow:auto;border-radius:16px 16px 0 0;padding:14px 14px calc(14px + env(safe-area-inset-bottom,0px))}
+          </style>
+          </head>
+          <body>
+          <h1>🏫 स्कूल फीस मैनेजर</h1>
+
+          <div class="card">
+            <div class="row">
+              <div style="flex:2 1 220px"><label>विद्यालय का नाम</label><input id="school"></div>
+              <div><label>शैक्षणिक सत्र</label><input id="sess" placeholder="2026-27"></div>
+            </div>
+            <div class="row">
+              <div><label>आपकी UPI ID (QR के लिए)</label><input id="upi" placeholder="name@upi"></div>
+              <div><label>UPI पर दिखने वाला नाम</label><input id="upin"></div>
+            </div>
+            <div class="btns">
+              <button class="ok" onclick="sendAll()">📩 बाकी फीस वालों को SMS</button>
+              <button class="g" onclick="exs()">📝 परीक्षा शुल्क</button>
+              <button class="g" onclick="rep()">📊 रिपोर्ट</button>
+              <button class="g" onclick="newSess()">➡️ नया सत्र</button>
+              <button class="g" onclick="hist()">📚 पुराना रिकॉर्ड</button>
+              <button class="g" onclick="bk()">💾 बैकअप</button>
+            </div>
+          </div>
+
+          <div class="row" style="margin-bottom:10px">
+            <div style="flex:2 1 170px"><input id="q" placeholder="🔍 नाम / पिता / स्कॉलर नं. / मोबाइल"></div>
+            <div style="flex:1 1 110px"><select id="fc"></select></div>
+          </div>
+          <div id="list"></div>
+          <div class="card mut" id="sum"></div>
+          <p class="mut">डेटा सिर्फ इसी फोन में सेव रहता है। बीच-बीच में 💾 बैकअप ले लें।</p>
+
+          <button class="fab" onclick="edit()">+ विद्यार्थी</button>
+          <div id="modal"><div class="sheet" id="sheet"></div></div>
+
+          <script src="qrcode.js"></script>
+          <script>
+          var CL=["नर्सरी","LKG","UKG","1","2","3","4","5","6","7","8","9","10","11","12","पास आउट"];
+          var S={school:"New Maheshwari High School, Laxmipuri, Indore",sess:"2026-27",upi:"",upin:"",rn:0,ex:[{n:"त्रैमासिक परीक्षा शुल्क",a:0},{n:"अर्धवार्षिक परीक्षा शुल्क",a:0},{n:"वार्षिक परीक्षा शुल्क",a:0}]},T=[],H=[];
+          function load(){try{S=Object.assign(S,JSON.parse(localStorage.getItem("sf_s")||"{}"));T=JSON.parse(localStorage.getItem("sf_t")||"[]");H=JSON.parse(localStorage.getItem("sf_h")||"[]")}catch(e){}}
+          function save(){try{localStorage.setItem("sf_s",JSON.stringify(S));localStorage.setItem("sf_t",JSON.stringify(T));localStorage.setItem("sf_h",JSON.stringify(H))}catch(e){}}
+          var $=function(i){return document.getElementById(i)};
+          var n=function(v){return Number(v)||0};
+          var inr=function(v){return "₹"+n(v).toLocaleString("en-IN")};
+          function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
+          function today(){var d=new Date();return d.getFullYear()+"-"+("0"+(d.getMonth()+1)).slice(-2)+"-"+("0"+d.getDate()).slice(-2)}
+          function fd(d){if(!d)return "";var p=String(d).split("-");return p.length==3?p[2]+"/"+p[1]+"/"+p[0]:d}
+          function nextSess(s){var x=/^\s*(\d{4})\s*-\s*(\d{2,4})\s*$/.exec(s||"");if(!x)return s;var y=+x[1]+1;return y+"-"+("0"+((y+1)%100)).slice(-2)}
+          function ph(t){return String(t.phone||"").replace(/[^\d+]/g,"")}
+          function upiUrl(amt,t){return "upi://pay?pa="+encodeURIComponent(S.upi.trim()).replace(/%40/g,"@")+"&pn="+encodeURIComponent(S.upin||S.school||"School")+(amt>0?"&am="+amt:"")+"&cu=INR&tn="+encodeURIComponent("Fee "+t.name)}
+          function heads(t){var a=[{n:"ट्यूशन फीस",c:Math.max(n(t.fee)-n(t.disc),0)}];if(n(t.due)>0)a.push({n:"पिछला बकाया",c:n(t.due)});S.ex.forEach(function(e){if(n(e.a)>0)a.push({n:e.n,c:n(e.a)})});return a}
+          function hp(t,h){var s=0;(t.pays||[]).forEach(function(p){if(p.h==h)s+=n(p.a)});return s}
+          function calc(t){var hs=heads(t),c=0,p=0;hs.forEach(function(x){c+=x.c});(t.pays||[]).forEach(function(x){p+=n(x.a)});return{hs:hs,c:c,p:p,b:c-p}}
+          function headBal(t,h){var c=0;heads(t).forEach(function(x){if(x.n==h)c=x.c});return c-hp(t,h)}
+          function pend(t){var a=[];heads(t).forEach(function(x){var b=x.c-hp(t,x.n);if(b>0)a.push(x.n+" "+inr(b))});return a}
+          function msg(t){var c=calc(t),pd=pend(t);
+            return (S.school||"विद्यालय")+"\nफीस सूचना — सत्र "+S.sess+"\nविद्यार्थी: "+t.name+(t.cls?" (कक्षा "+t.cls+(t.sec?"-"+t.sec:"")+")":"")+(t.father?"\nपिता: "+t.father:"")+
+            "\nकुल फीस: "+inr(c.c)+"\nजमा: "+inr(c.p)+
+            (c.b>0?"\nबाकी: "+inr(c.b)+(pd.length?"\n("+pd.join(", ")+")":"")+(S.upi?"\nUPI: "+S.upi:"")+"\nकृपया शीघ्र फीस जमा करें। धन्यवाद।":"\nसम्पूर्ण फीस जमा है ✅ धन्यवाद।")}
+          function match(t,q,fc){if(fc&&t.cls!=fc)return false;if(!q)return true;return [t.name,t.father,t.sc,t.phone,t.cls].join(" ").toLowerCase().indexOf(q)>=0}
+          function render(){
+            var q=($("q").value||"").toLowerCase(),fc=$("fc").value,h="",g=0,r=0;
+            var ix=T.map(function(t,i){return i}).filter(function(i){return match(T[i],q,fc)}).sort(function(a,b){var x=T[a],y=T[b],d=CL.indexOf(x.cls)-CL.indexOf(y.cls);if(d)return d;d=n(x.roll)-n(y.roll);if(d)return d;return String(x.name).localeCompare(String(y.name))});
+            ix.forEach(function(i){var t=T[i],c=calc(t);g+=c.c;r+=c.p;
+              var st=c.p>0?(c.b<=0?'<span style="color:var(--ok)">✅ सम्पूर्ण फीस जमा '+inr(c.p)+'</span>':'<span style="color:#b45309">🟡 जमा '+inr(c.p)+', बाकी '+inr(c.b)+'</span>'):'<span style="color:#c5221f">⏳ बाकी '+inr(c.c)+'</span>';
+              h+='<div class="card"><b>'+esc(t.name)+'</b> <span class="mut">कक्षा '+esc(t.cls||"-")+(t.sec?'-'+esc(t.sec):'')+(t.roll?' | रोल '+esc(t.roll):'')+'</span>'+
+              '<div class="mut">पिता: '+esc(t.father||"-")+(t.phone?' | 📞 '+esc(t.phone):'')+(t.sc?' | स्कॉलर '+esc(t.sc):'')+'</div>'+
+              '<div class="mut">ट्यूशन '+inr(Math.max(n(t.fee)-n(t.disc),0))+(n(t.due)?' + पिछला बकाया '+inr(t.due):'')+'</div>'+
+              '<div class="tot">कुल: '+inr(c.c)+'</div><div>'+st+'</div>'+
+              '<div class="btns"><button class="ok" onclick="pay('+i+')">💰 फीस जमा</button>'+
+              '<button onclick="stmt('+i+')">📄 खाता / रसीदें</button>'+
+              '<button class="g" onclick="sms('+i+')">📩 SMS</button>'+
+              '<button class="g" onclick="wa('+i+')">💬 WhatsApp</button>'+
+              '<button class="g" onclick="edit('+i+')">✏️</button></div></div>'});
+            $("list").innerHTML=h||'<div class="card mut">'+(T.length?'कोई विद्यार्थी नहीं मिला।':'अभी कोई विद्यार्थी नहीं। नीचे "+ विद्यार्थी" दबाएँ।')+'</div>';
+            $("sum").innerHTML="विद्यार्थी (दिख रहे): <b>"+ix.length+"</b> / कुल "+T.length+"<br>कुल फीस: <b>"+inr(g)+"</b> | जमा: <b style='color:var(--ok)'>"+inr(r)+"</b> | बाकी: <b style='color:#c5221f'>"+inr(Math.max(g-r,0))+"</b>";
+          }
+          var NATIVE=!!(window.Android&&Android.sendSms);
+          function sms(i){var t=T[i];if(!ph(t)){alert("पहले मोबाइल नंबर भरें (✏️ दबाएँ)");return}
+            if(NATIVE){Android.sendSms(ph(t),msg(t))}else{location.href="sms:"+ph(t)+"?body="+encodeURIComponent(msg(t))}}
+          function wa(i){var t=T[i],p=ph(t).replace(/\D/g,"");if(!p){alert("पहले मोबाइल नंबर भरें (✏️ दबाएँ)");return}if(p.length==10)p="91"+p;location.href="https://wa.me/"+p+"?text="+encodeURIComponent(msg(t))}
+          function sendAll(){if(!NATIVE){alert("ये सुविधा सिर्फ Android app में है");return}
+            var fc=$("fc").value,L=T.filter(function(t){return ph(t)&&calc(t).b>0&&(!fc||t.cls==fc)});
+            if(!L.length){alert("बाकी फीस वाले किसी विद्यार्थी का मोबाइल नंबर नहीं भरा है");return}
+            if(confirm("बाकी फीस वाले "+L.length+" विद्यार्थियों के अभिभावकों को SMS भेजें?"+(fc?" (कक्षा "+fc+")":""))){L.forEach(function(t){Android.sendSms(ph(t),msg(t))})}}
+          function cp(i){var m=msg(T[i]);if(window.Android&&Android.share){Android.share(m)}else if(navigator.share){navigator.share({text:m}).catch(function(){})}}
+          function show(h){$("sheet").innerHTML=h;$("modal").style.display="flex"}
+          function close_(){$("modal").style.display="none"}
+          $("modal").addEventListener("click",function(e){if(e.target==this)close_()});
+          function f(id,l,v,ty){return "<label>"+l+"</label><input id='f_"+id+"' type='"+ty+"' "+(ty=="number"?"inputmode='decimal' ":"")+"value=\""+esc(v)+"\">"}
+          function sel(id,l,opts,v,ex){return "<label>"+l+"</label><select id='f_"+id+"' "+(ex||"")+">"+opts.map(function(o){return "<option value=\""+esc(o)+"\""+(o==v?" selected":"")+">"+esc(o||"— चुनें —")+"</option>"}).join("")+"</select>"}
+          var K=["sc","cls","sec","roll","name","father","mother","phone","dob","addr","fee","disc","due"];
+          function edit(i){var t=i==null?{sc:"",cls:"",sec:"",roll:"",name:"",father:"",mother:"",phone:"",dob:"",addr:"",fee:"",disc:"",due:""}:T[i];
+            show("<h3>"+(i==null?"नया विद्यार्थी":"विद्यार्थी की जानकारी")+"</h3>"+
+            f("name","विद्यार्थी का नाम",t.name,"text")+f("father","पिता का नाम",t.father||"","text")+f("mother","माता का नाम",t.mother||"","text")+
+            "<div class='row'><div>"+sel("cls","कक्षा",[""].concat(CL),t.cls||"")+"</div><div>"+f("sec","सेक्शन",t.sec||"","text")+"</div><div>"+f("roll","रोल नं.",t.roll||"","number")+"</div></div>"+
+            f("sc","स्कॉलर / प्रवेश नं.",t.sc||"","text")+f("phone","अभिभावक का मोबाइल (SMS के लिए)",t.phone||"","tel")+f("dob","जन्म तिथि",t.dob||"","date")+f("addr","पता",t.addr||"","text")+
+            f("fee","वार्षिक ट्यूशन फीस (₹)",t.fee||"","number")+f("disc","छूट / Concession (₹)",t.disc||"","number")+f("due","पिछले सत्र का बकाया (₹)",t.due||"","number")+
+            "<div class='btns'><button class='ok' onclick='sv("+(i==null?"null":i)+")'>सेव</button><button class='g' onclick='close_()'>रद्द</button>"+(i==null?"":"<button class='r' onclick='del("+i+")'>हटाएँ</button>")+"</div>")}
+          function sv(i){var t=i==null?{pays:[]}:Object.assign({},T[i]);K.forEach(function(k){t[k]=$("f_"+k).value.trim()});
+            if(!t.name){alert("विद्यार्थी का नाम भरें");return}
+            if(!t.pays)t.pays=[];
+            if(i==null)T.push(t);else T[i]=t;save();close_();render()}
+          function del(i){if(confirm("इस विद्यार्थी का सारा रिकॉर्ड (रसीदों सहित) हटाएँ?")){T.splice(i,1);save();close_();render()}}
+          function pay(i){var t=T[i],c=calc(t),hh=c.hs.map(function(x){return x.n}),s0="";hh.push("अन्य शुल्क");
+            for(var k=0;k<c.hs.length;k++){if(c.hs[k].c-hp(t,c.hs[k].n)>0){s0=c.hs[k].n;break}}
+            if(!s0)s0=hh[0];
+            var bal=Math.max(headBal(t,s0),0);
+            show("<h3>💰 फीस जमा — "+esc(t.name)+"</h3><div class='mut'>पिता: "+esc(t.father||"-")+" | कक्षा "+esc(t.cls||"-")+" | कुल बाकी: "+inr(Math.max(c.b,0))+"</div>"+
+            sel("ph","फीस की मद",hh,s0,"onchange='pch("+i+")'")+f("pa","जमा रकम (₹)",bal||"","number")+f("pd","तारीख",today(),"date")+
+            sel("pm","भुगतान का तरीका",["नकद","UPI / ऑनलाइन","चेक"],"नकद")+
+            "<div class='btns'><button class='ok' onclick='psv("+i+")'>✅ सेव और रसीद</button><button class='g' onclick='close_()'>रद्द</button></div>")}
+          function pch(i){var b=Math.max(headBal(T[i],$("f_ph").value),0);$("f_pa").value=b||""}
+          function psv(i){var t=T[i],a=n($("f_pa").value);if(a<=0){alert("जमा रकम भरें");return}
+            if(!t.pays)t.pays=[];S.rn=n(S.rn)+1;
+            t.pays.push({h:$("f_ph").value,a:a,d:$("f_pd").value||today(),m:$("f_pm").value,r:S.rn});
+            save();render();prc(i,t.pays.length-1)}
+          var LIMG="";
+          function fit(x,txt,w,px,bold){var s=px;do{x.font=(bold?"bold ":"")+s+"px Arial,sans-serif";s--}while(x.measureText(txt).width>w&&s>12)}
+          function docImg(t,o){var W=640,RH=44,IH=34,H0=115+o.info.length*IH,b=o.b,qr=null;
+            if(b>0&&S.upi&&typeof qrcode!=="undefined"){try{qr=qrcode(0,"M");qr.addData(upiUrl(b,t));qr.make()}catch(e){qr=null}}
+            var cv=document.createElement("canvas");cv.width=W;cv.height=H0+o.rows.length*RH+(qr?360:40);
+            var x=cv.getContext("2d");x.fillStyle="#fff";x.fillRect(0,0,W,cv.height);x.fillStyle="#1F4E78";x.fillRect(0,0,W,90);
+            x.fillStyle="#fff";x.textAlign="center";fit(x,S.school||"School",W-40,28,1);x.fillText(S.school||"School",W/2,40);
+            x.font="20px Arial,sans-serif";x.fillText(o.title+" — सत्र "+S.sess,W/2,72);
+            x.textAlign="left";x.fillStyle="#000";x.font="20px Arial,sans-serif";
+            o.info.forEach(function(s,k){x.fillText(s,24,125+k*IH)});
+            var y=H0;o.rows.forEach(function(r){x.font=(r[2]?"bold ":"")+"21px Arial,sans-serif";x.fillStyle=r[2]?"#1F4E78":"#222";x.textAlign="left";x.fillText(r[0],24,y+30);x.textAlign="right";x.fillText(r[1],W-24,y+30);x.fillStyle="#ddd";x.fillRect(24,y+RH-4,W-48,1);y+=RH});
+            if(qr){var m=qr.getModuleCount(),cs=Math.floor(260/m),sz=cs*m,ox=(W-sz)/2,oy=y+20;x.fillStyle="#fff";x.fillRect(ox-12,oy-12,sz+24,sz+24);x.fillStyle="#000";
+              for(var a=0;a<m;a++)for(var d=0;d<m;d++)if(qr.isDark(a,d))x.fillRect(ox+d*cs,oy+a*cs,cs,cs);
+              x.textAlign="center";x.fillStyle="#188038";x.font="bold 22px Arial,sans-serif";x.fillText("UPI से "+inr(b)+" जमा करें",W/2,oy+sz+44);x.fillStyle="#444";x.font="18px Arial,sans-serif";x.fillText(S.upi,W/2,oy+sz+72)}
+            return cv.toDataURL("image/png")}
+          function infoOf(t){var a=["विद्यार्थी: "+t.name];if(t.father)a.push("पिता: "+t.father);a.push("कक्षा: "+(t.cls||"-")+(t.sec?" - "+t.sec:"")+(t.roll?"   |   रोल नं.: "+t.roll:""));if(t.sc)a.push("स्कॉलर / प्रवेश नं.: "+t.sc);return a}
+          function prc(i,j){var t=T[i],p=t.pays[j],c=calc(t);
+            try{LIMG=docImg(t,{title:"फीस रसीद",info:infoOf(t),b:c.b,rows:[["रसीद नं. "+p.r,fd(p.d)],["मद",p.h],["जमा राशि",inr(p.a),1],["भुगतान",p.m||""],["कुल फीस",inr(c.c)],["कुल जमा",inr(c.p)],[c.b>0?"बाकी देय":"सम्पूर्ण फीस जमा ✅",c.b>0?inr(c.b):"",1]]})}catch(e){LIMG=""}
+            show("<h3>रसीद नं. "+p.r+" — "+esc(t.name)+"</h3>"+(LIMG?"<img src='"+LIMG+"' style='width:100%;border:1px solid var(--line);border-radius:8px'>":"<pre>रसीद नं. "+p.r+"\n"+esc(t.name)+"\n"+esc(p.h)+": "+inr(p.a)+"</pre>")+
+            "<div class='btns'><button class='ok' onclick='shimg("+i+")'>🖼️ फोटो शेयर (WhatsApp आदि)</button><button onclick='sms("+i+")'>📩 SMS</button><button class='g' onclick='stmt("+i+")'>📄 खाता</button><button class='g' onclick='close_()'>बंद</button></div>")}
+          function shimg(i){if(!LIMG){alert("फोटो नहीं बन पाई");return}var b=LIMG.split(",")[1];
+            if(window.Android&&Android.shareImage){Android.shareImage(b,msg(T[i]))}
+            else{var a=document.createElement("a");a.href=LIMG;a.download="receipt.png";document.body.appendChild(a);a.click();a.remove()}}
+          function stimg(i){var t=T[i],c=calc(t),rows=[];
+            c.hs.forEach(function(x){var p=hp(t,x.n);rows.push([x.n+(p?" (जमा "+inr(p)+")":""),inr(x.c)])});
+            rows.push(["कुल फीस",inr(c.c),1]);rows.push(["कुल जमा",inr(c.p)]);rows.push([c.b>0?"बाकी देय":"सम्पूर्ण फीस जमा ✅",c.b>0?inr(c.b):"",1]);
+            try{LIMG=docImg(t,{title:"फीस खाता",info:infoOf(t),b:c.b,rows:rows})}catch(e){LIMG=""}shimg(i)}
+          function stmt(i){var t=T[i],c=calc(t),h="<h3>📄 "+esc(t.name)+"</h3><div class='mut'>पिता: "+esc(t.father||"-")+(t.mother?" | माता: "+esc(t.mother):"")+"<br>कक्षा "+esc(t.cls||"-")+(t.sec?"-"+esc(t.sec):"")+(t.roll?" | रोल "+esc(t.roll):"")+(t.sc?" | स्कॉलर "+esc(t.sc):"")+(t.dob?"<br>जन्म तिथि: "+fd(t.dob):"")+(t.addr?"<br>पता: "+esc(t.addr):"")+(t.phone?"<br>📞 "+esc(t.phone):"")+"</div>";
+            h+="<table><tr><th>मद</th><th class='n'>फीस</th><th class='n'>जमा</th><th class='n'>बाकी</th></tr>";
+            c.hs.forEach(function(x){var p=hp(t,x.n);h+="<tr><td>"+esc(x.n)+"</td><td class='n'>"+inr(x.c)+"</td><td class='n'>"+inr(p)+"</td><td class='n'>"+inr(Math.max(x.c-p,0))+"</td></tr>"});
+            h+="<tr><th>कुल</th><th class='n'>"+inr(c.c)+"</th><th class='n'>"+inr(c.p)+"</th><th class='n'>"+inr(Math.max(c.b,0))+"</th></tr></table>";
+            h+="<h3 style='margin-top:12px'>रसीदें</h3>";
+            var ps=t.pays||[];
+            if(!ps.length)h+="<div class='mut'>अभी कोई जमा नहीं</div>";
+            ps.forEach(function(p,j){h+="<div class='card' style='padding:8px;margin:6px 0'><b>रसीद "+p.r+"</b> — "+inr(p.a)+" <span class='mut'>("+esc(p.h)+", "+fd(p.d)+", "+esc(p.m||"")+")</span><div class='btns'><button class='g' onclick='prc("+i+","+j+")'>🧾 रसीद</button><button class='r' onclick='delp("+i+","+j+")'>🗑</button></div></div>"});
+            h+="<div class='btns'><button class='ok' onclick='pay("+i+")'>💰 फीस जमा</button><button onclick='stimg("+i+")'>🖼️ खाता फोटो शेयर</button><button class='g' onclick='close_()'>बंद</button></div>";
+            show(h)}
+          function delp(i,j){if(confirm("ये जमा प्रविष्टि हटाएँ?")){T[i].pays.splice(j,1);save();render();stmt(i)}}
+          var EXT=[];
+          function exs(){EXT=JSON.parse(JSON.stringify(S.ex));exv()}
+          function exg(){EXT=EXT.map(function(e,i){return{n:$("en"+i).value.trim(),a:n($("ea"+i).value)}})}
+          function exv(){var h="<h3>📝 परीक्षा शुल्क</h3><div class='mut'>यहाँ भरी रकम सभी विद्यार्थियों पर लगेगी। जिस परीक्षा की रकम 0 है वो नहीं दिखेगी।</div>";
+            EXT.forEach(function(e,i){h+="<div class='row' style='align-items:end'><div style='flex:2 1 150px'><label>परीक्षा का नाम</label><input id='en"+i+"' value=\""+esc(e.n)+"\"></div><div><label>शुल्क (₹)</label><input id='ea"+i+"' type='number' inputmode='decimal' value=\""+esc(e.a)+"\"></div><div style='flex:0 0 auto'><button class='r' onclick='exd("+i+")'>🗑</button></div></div>"});
+            h+="<div class='btns'><button class='g' onclick='exa()'>+ नई परीक्षा / शुल्क</button></div><div class='btns'><button class='ok' onclick='exsv()'>सेव</button><button class='g' onclick='close_()'>रद्द</button></div>";show(h)}
+          function exa(){exg();EXT.push({n:"",a:0});exv()}
+          function exd(i){exg();EXT.splice(i,1);exv()}
+          function exsv(){exg();S.ex=EXT.filter(function(e){return e.n});save();close_();render()}
+          function rep(){var o={},ks=[],hd={},hk=[],tc=0,tp=0;
+            T.forEach(function(t){var k=t.cls||"-",c=calc(t);if(!o[k]){o[k]={n:0,c:0,p:0};ks.push(k)}o[k].n++;o[k].c+=c.c;o[k].p+=c.p;tc+=c.c;tp+=c.p;
+              (t.pays||[]).forEach(function(p){if(hd[p.h]==null){hd[p.h]=0;hk.push(p.h)}hd[p.h]+=n(p.a)})});
+            ks.sort(function(a,b){return CL.indexOf(a)-CL.indexOf(b)});
+            var h="<h3>📊 रिपोर्ट — सत्र "+esc(S.sess)+"</h3><table><tr><th>कक्षा</th><th class='n'>छात्र</th><th class='n'>फीस</th><th class='n'>जमा</th><th class='n'>बाकी</th></tr>";
+            ks.forEach(function(k){var x=o[k];h+="<tr><td>"+esc(k)+"</td><td class='n'>"+x.n+"</td><td class='n'>"+inr(x.c)+"</td><td class='n'>"+inr(x.p)+"</td><td class='n'>"+inr(Math.max(x.c-x.p,0))+"</td></tr>"});
+            h+="<tr><th>कुल</th><th class='n'>"+T.length+"</th><th class='n'>"+inr(tc)+"</th><th class='n'>"+inr(tp)+"</th><th class='n'>"+inr(Math.max(tc-tp,0))+"</th></tr></table>";
+            h+="<h3 style='margin-top:12px'>मद-वार जमा</h3><table>";
+            hk.forEach(function(k){h+="<tr><td>"+esc(k)+"</td><td class='n'>"+inr(hd[k])+"</td></tr>"});
+            if(!hk.length)h+="<tr><td class='mut'>अभी कोई जमा नहीं</td></tr>";
+            h+="</table><div class='btns'><button class='g' onclick='close_()'>बंद</button></div>";show(h)}
+          function newSess(){if(!T.length){alert("अभी कोई विद्यार्थी नहीं है");return}
+            if(!confirm("सत्र "+S.sess+" का रिकॉर्ड 'पुराना रिकॉर्ड' में सेव होगा। बचा बकाया अगले सत्र के 'पिछला बकाया' में जुड़ेगा और सारी रसीदें साफ होंगी। आगे बढ़ें?"))return;
+            var up=confirm("क्या सभी विद्यार्थियों की कक्षा एक बढ़ानी है?\n(OK = हाँ, Cancel = नहीं। 12वीं वाले 'पास आउट' हो जाएँगे। नई कक्षा की फीस खुद बदलनी होगी।)");
+            T.forEach(function(t){var c=calc(t);
+              H.push({s:S.sess,name:t.name,father:t.father||"",cls:t.cls||"",sec:t.sec||"",c:c.c,p:c.p});
+              t.due=c.b>0?String(c.b):"";t.pays=[];
+              if(up){var k=CL.indexOf(t.cls);if(k>=0&&k<CL.length-1)t.cls=CL[k+1]}});
+            S.sess=nextSess(S.sess);$("sess").value=S.sess;save();render()}
+          function hist(){show('<h3>📚 पुराना रिकॉर्ड</h3><input id="hq" placeholder="नाम / पिता / कक्षा से खोजें" oninput="hl()"><div id="hl"></div><div class="btns"><button class="g" onclick="close_()">बंद</button></div>');hl()}
+          function hl(){var q=($("hq").value||"").toLowerCase(),M=[],o={};
+            H.forEach(function(x){if(q&&[x.name,x.father,x.cls].join(" ").toLowerCase().indexOf(q)<0)return;if(!o[x.s]){o[x.s]=[];M.push(x.s)}o[x.s].push(x)});
+            var h="";M.slice().reverse().forEach(function(m){var a=o[m],s=0,p=0;a.forEach(function(x){s+=x.c;p+=x.p});
+              h+='<div class="card"><b>सत्र '+esc(m)+'</b> <span class="mut">फीस '+inr(s)+' | जमा '+inr(p)+' | बाकी '+inr(Math.max(s-p,0))+'</span>';
+              a.forEach(function(x){var b=x.c-x.p;h+='<div class="mut">'+esc(x.name)+(x.father?' (पिता: '+esc(x.father)+')':'')+(x.cls?' — कक्षा '+esc(x.cls):'')+': '+inr(x.c)+' → जमा '+inr(x.p)+(b>0?', बाकी '+inr(b):' ✅')+'</div>'});
+              h+='</div>'});
+            $("hl").innerHTML=h||'<div class="mut" style="margin-top:8px">अभी कोई पुराना रिकॉर्ड नहीं</div>'}
+          function bk(){show("<h3>💾 बैकअप / रिस्टोर</h3><div class='mut'>बैकअप: बटन दबाकर टेक्स्ट WhatsApp आदि में खुद को भेज दें। रिस्टोर: बैकअप टेक्स्ट नीचे paste करके रिस्टोर दबाएँ।</div><textarea id='bkt' rows='6'></textarea><div class='btns'><button class='ok' onclick='bkg()'>बैकअप बनाएँ / शेयर करें</button><button class='g' onclick='bkr()'>रिस्टोर करें</button><button class='g' onclick='close_()'>बंद</button></div>")}
+          function bkg(){var j=JSON.stringify({S:S,T:T,H:H});$("bkt").value=j;if(window.Android&&Android.share)Android.share(j)}
+          function bkr(){try{var o=JSON.parse($("bkt").value);if(!o.T)throw 0;if(!confirm("मौजूदा डेटा हटकर बैकअप वाला डेटा आ जाएगा। ठीक है?"))return;S=Object.assign(S,o.S);T=o.T;H=o.H||[];save();close_();init()}catch(e){alert("बैकअप टेक्स्ट सही नहीं है")}}
+          function init(){["school","sess","upi","upin"].forEach(function(k){$(k).value=S[k]||""});
+            var cur=$("fc").value;$("fc").innerHTML=["सभी कक्षा"].concat(CL).map(function(c,k){return "<option value=\""+(k?esc(c):"")+"\">"+esc(c)+"</option>"}).join("");$("fc").value=cur;render()}
+          load();
+          ["school","sess","upi","upin"].forEach(function(k){$(k).addEventListener("input",function(){S[k]=this.value;save()})});
+          $("q").addEventListener("input",render);$("fc").addEventListener("change",render);
+          init();
+          </script>
+          </body>
+          </html>
+          END_OF_FILE
+          npm pack qrcode-generator@1.4.4
+          tar xzf qrcode-generator-1.4.4.tgz
+          cp package/qrcode.js app/src/main/assets/qrcode.js
+          rm -rf package qrcode-generator-1.4.4.tgz
+          ls -la app/src/main/assets
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+      - run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SchoolFee-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
